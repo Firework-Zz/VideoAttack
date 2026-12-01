@@ -19,12 +19,12 @@ from transformers import DistilBertTokenizer, BertTokenizer
 from typing import List, Dict, Tuple, Optional
 
 # -----------------------------------------------------------------------------
-# 1. Configuration & Paths (MSVD Setup)
+# 1. Configuration & Paths
 # -----------------------------------------------------------------------------
 
-# 项目根目录
-JUSTASK_ROOT = "/data2/codefile/fjh/just-ask"
-PROJ_ROOT = "/data2/codefile/fjh"
+# 项目路径配置
+PROJ_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+JUSTASK_ROOT = os.path.join(PROJ_ROOT, "just-ask")
 
 if PROJ_ROOT not in sys.path: sys.path.insert(0, PROJ_ROOT)
 if JUSTASK_ROOT not in sys.path: sys.path.insert(0, JUSTASK_ROOT)
@@ -35,33 +35,25 @@ except ImportError:
     print("Error: Could not import MMT_VideoQA. Check JUSTASK_ROOT path.")
     sys.exit(1)
 
-# --- MSVD 数据路径 ---
-DATA_BASE_DIR = "/data0/data/msvd/" 
-MSVD_QA_ROOT = "/data0/data/MSVD-QA"
-
+# --- 输入路径 ---
 # [关键] 原始干净特征文件路径
-# 注意：代码是对特征进行攻击，需要加载提取好的 .pth 特征文件
-# 请确认你的 MSVD S3D 特征文件是否在这个路径，如果不是请修改此处！
-CLEAN_FEATS_PATH = os.path.join(MSVD_QA_ROOT, "s3d.pth") 
-
-# QA 标注文件 & 词表
-ANS_CSV = os.path.join(MSVD_QA_ROOT, "test.csv")
-VOCAB_PATH = os.path.join(MSVD_QA_ROOT, "vocab.json")
+CLEAN_FEATS_PATH = "/data0/data/msrvtt/MSRVTT-QA/s3d.pth"
+# QA 标注文件
+ANS_CSV = os.path.join(JUSTASK_ROOT, "MSRVTT-QA/test.csv")
+VOCAB_PATH = os.path.join(JUSTASK_ROOT, "MSRVTT-QA/vocab.json")
 
 # 模型权重
-PRETRAIN_PATH = "/data0/pretrained/justask_checkpoints/ckpt_ft_msvdqa.pth"
+PRETRAIN_PATH = "/data0/pretrained/justask_checkpoints/ckpt_ft_msrvttqa.pth"
 BERT_PATH = "/data0/pretrained/distilbert-base-uncased"
-# S3D_WEIGHT_PATH 在特征攻击代码中不需要，除非你要现场提取特征
 
 # --- 输出路径 ---
 RESULTS_BASE_DIR = "/data2/codefile/fjh/data/"
-OUT_DIR = os.path.join(RESULTS_BASE_DIR, "feats_justask_msvd_attack") # 修改输出目录名
+OUT_DIR = os.path.join(RESULTS_BASE_DIR, "feats_justask_10")
+# 对抗特征保存目录
 FEATS_SAVE_DIR = os.path.join(OUT_DIR, "adv_features_npy")
 
 # --- 模型参数 ---
-# 【重要警告】: 请务必运行 check.py 检查 ckpt_ft_msvdqa.pth 的位置编码形状
-# 如果是 [20, 512] 则设为 20，如果是 [40, 512] 则设为 40。
-MAX_FEATS = 20  
+MAX_FEATS = 20
 FEATURE_DIM = 1024
 WORD_DIM = 768
 N_LAYERS = 2
@@ -79,7 +71,7 @@ FEAT_STEPS = 10          # 迭代步数
 RESTARTS = 1
 
 # 视频ID过滤范围
-RANGE_LOW, RANGE_HIGH = 0, 99999 # MSVD ID 范围
+RANGE_LOW, RANGE_HIGH = 0, 9999
 
 # -----------------------------------------------------------------------------
 # 2. Utils & Setup
@@ -107,7 +99,7 @@ def get_mask(lengths: torch.Tensor, max_len: int) -> torch.Tensor:
     return rng < lengths.unsqueeze(1)
 
 def accuracy(output, target, topk=(1,)):
-    """计算 Top-K 准确率"""
+    """计算 Top-K 准确率，返回 list of float"""
     with torch.no_grad():
         maxk = max(topk)
         batch_size = target.size(0)
@@ -135,36 +127,29 @@ def encode_questions(tokenizer, questions: List[str], max_len: int, device: torc
     return enc.input_ids.to(device)
 
 def load_qa_from_csv(csv_path: str):
-    """
-    针对 MSVD 格式进行优化
-    MSVD CSV 常见列名: 'video_id', 'question', 'answer'
-    Video ID 格式通常为: 'vid1', 'vid100' 或 直接数字
-    """
     vid2qa = {}
     if not os.path.exists(csv_path): return vid2qa
     with open(csv_path, "r") as f:
         rdr = csv.DictReader(f)
         for row in rdr:
-            # 兼容多种列名
-            vid = row.get("video_id") or row.get("video") or row.get("id")
+            vid = row.get("video_id") or row.get("video")
             if not vid: continue
-            
             q = (row.get("question") or "").strip()
             a = (row.get("answer") or "").strip()
             if not q or not a: continue
             
-            # 统一清理: vid123 -> 123
-            base = str(vid).strip()
-            num = re.sub(r"\D", "", base)
-            
-            # 存储映射：既存原始字符串，也存数字ID字符串，增加命中率
-            if num:
-                vid2qa.setdefault(num, []).append((q, a))
+            # 兼容 video123 和 123 两种格式
+            base = re.sub(r".mp4$", "", vid, flags=re.IGNORECASE)
             vid2qa.setdefault(base, []).append((q, a))
-            
+            num = re.sub(r"\D", "", base)
+            if num and num != base: 
+                vid2qa.setdefault(num, []).append((q, a))
     return vid2qa
 
 class S3DFeatureDataset(Dataset):
+    """
+    专门用于遍历 .pth 特征字典的 Dataset
+    """
     def __init__(self, feature_keys, features_dict):
         self.keys = feature_keys
         self.features = features_dict
@@ -184,11 +169,15 @@ class S3DFeatureDataset(Dataset):
 def run_direct_feature_attack(
     clean_feats, questions_ids, answer_ids, model, config, device
 ):
+    """
+    直接对特征进行 PGD 攻击
+    """
     model.eval()
     Q = questions_ids.size(0)
 
-    # 1. 准备 Clean Input
-    video_clean_1 = clean_feats.detach().to(device)
+    # 1. 准备 Clean Input (Ensure detached from graph)
+    video_clean_1 = clean_feats.detach().to(device) # [1, T, 1024]
+    
     T, D = video_clean_1.size(1), video_clean_1.size(2)
     video_clean_q = video_clean_1.expand(Q, T, D).contiguous()
     
@@ -196,7 +185,7 @@ def run_direct_feature_attack(
     video_len = torch.full((Q,), T, dtype=torch.long, device=device)
     video_mask = get_mask(video_len, T)
     
-    # Clean Acc
+    # Eval Clean Accuracy
     with torch.no_grad():
         logits_clean = model(video_clean_q, questions_ids, text_mask=text_mask, video_mask=video_mask)
         acc1_clean, acc10_clean = accuracy(logits_clean, answer_ids, topk=(1, 10))
@@ -247,10 +236,9 @@ def main():
 
     if is_master:
         print("="*60)
-        print(" MSVD-QA Feature-Space PGD Attack (Multi-GPU)")
+        print(" S3D Feature-Space PGD Attack (Multi-GPU)")
         print(f" Feature File: {CLEAN_FEATS_PATH}")
         print(f" Output Dir:   {OUT_DIR}")
-        print(f" Checkpoint:   {PRETRAIN_PATH}")
         print("="*60)
         os.makedirs(FEATS_SAVE_DIR, exist_ok=True)
 
@@ -264,7 +252,6 @@ def main():
     a2v = a2v.to(device)
 
     # --- Load Transformer Model ---
-    if is_master: print(f"[Config] Initializing model with T={MAX_FEATS}...")
     model = MMT_VideoQA(
         feature_dim=FEATURE_DIM, word_dim=WORD_DIM, N=N_LAYERS, d_model=EMBD_DIM, d_ff=FF_DIM, 
         h=N_HEADS, dropout=DROPOUT, T=MAX_FEATS, Q=QMAX_WORDS, baseline=0
@@ -274,18 +261,8 @@ def main():
         state = torch.load(PRETRAIN_PATH, map_location="cpu")
         if 'model_state_dict' in state: state = state['model_state_dict']
         new_sd = { (k[7:] if k.startswith("module.") else k): v for k, v in state.items() }
-        
-        # 使用 strict=True 来捕捉 MAX_FEATS 设置错误的问题
-        try:
-            model.load_state_dict(new_sd, strict=True)
-            if is_master: print(f"[Model] Loaded weights SUCCESSFULLY from {PRETRAIN_PATH}")
-        except RuntimeError as e:
-            if is_master:
-                print(f"\n[CRITICAL ERROR] Model Load Failed!")
-                print(f"Reason: {e}")
-                print(f"提示: 请检查 MAX_FEATS ({MAX_FEATS}) 是否与 Checkpoint 中的 Positional Embedding 形状匹配。")
-                print(f"请使用 check.py 脚本查看 {PRETRAIN_PATH} 的参数形状。\n")
-            sys.exit(1)
+        model.load_state_dict(new_sd, strict=False)
+        if is_master: print(f"[Model] Loaded weights from {PRETRAIN_PATH}")
     else:
         if is_master: print(f"[Error] Checkpoint not found: {PRETRAIN_PATH}")
         return
@@ -294,36 +271,36 @@ def main():
     model.eval()
 
     # --- Load Features ---
-    if is_master: print(f"[Data] Loading MSVD feature dictionary from {CLEAN_FEATS_PATH}...")
+    if is_master: print(f"[Data] Loading feature dictionary...")
     try:
         full_features_dict = torch.load(CLEAN_FEATS_PATH, map_location='cpu')
     except Exception as e:
-        if is_master: 
-            print(f"[Error] Failed to load features: {e}")
-            print("请确认 CLEAN_FEATS_PATH 路径是否正确。")
+        if is_master: print(f"[Error] Failed to load {CLEAN_FEATS_PATH}: {e}")
         return
 
     # --- Filter Data (QA & Range) ---
     vid2qa = load_qa_from_csv(ANS_CSV)
     valid_keys = []
     
-    # 筛选
+    # 筛选出有 QA 标注且在 range 范围内的视频 ID
     for key in full_features_dict.keys():
         key_str = str(key)
-        # 尝试清理出数字部分
-        num_key = re.sub(r"\D", "", key_str)
+        # 匹配 QA
+        qa_found = False
+        if key_str in vid2qa: qa_found = True
+        else:
+            num_key = re.sub(r"\D", "", key_str)
+            if num_key and num_key in vid2qa: qa_found = True
         
-        # 只要能在 QA 字典里找到对应的 ID (无论是原始 key 还是纯数字)
-        if (key_str in vid2qa) or (num_key and num_key in vid2qa):
+        if qa_found:
             try:
-                if num_key:
-                    vid_num = int(num_key)
-                    if RANGE_LOW <= vid_num <= RANGE_HIGH:
-                        valid_keys.append(key)
+                vid_num = int(re.sub(r"\D", "", key_str))
+                if RANGE_LOW <= vid_num <= RANGE_HIGH:
+                    valid_keys.append(key)
             except:
                 pass
 
-    if is_master: print(f"[Data] {len(valid_keys)} videos ready for MSVD attack.")
+    if is_master: print(f"[Data] {len(valid_keys)} videos ready for attack.")
 
     # --- DDP Dataset & Loader ---
     dataset = S3DFeatureDataset(valid_keys, full_features_dict)
@@ -342,14 +319,13 @@ def main():
         vid_id_raw, feat_raw = batch[0]
         vid_str = str(vid_id_raw)
         
-        # 1. 特征维度调整
+        # 1. 特征处理
         if isinstance(feat_raw, np.ndarray): feat_raw = torch.from_numpy(feat_raw)
         feat = feat_raw.float()
         
-        if feat.dim() == 3: feat = feat.squeeze(0) 
+        if feat.dim() == 3: feat = feat.squeeze(0) # [1, T, D] -> [T, D]
         if feat.dim() == 1: feat = feat.unsqueeze(0) 
         
-        # 2. 强制对齐到 MAX_FEATS (Padding or Sampling)
         K = feat.shape[0]
         T_target = MAX_FEATS
         
@@ -359,10 +335,9 @@ def main():
         else:
             v = torch.cat([feat, feat[-1:].expand(T_target - K, feat.shape[1])], dim=0)
             
-        clean_feat_input = v.unsqueeze(0) 
+        clean_feat_input = v.unsqueeze(0) # [1, 20, 1024]
         
-        # 3. 获取 QA
-        # 尝试多种 key 查找方式 (vid1, 1, video1)
+        # 2. 准备 QA
         qa_list = vid2qa.get(vid_str, [])
         if not qa_list:
             qa_list = vid2qa.get(re.sub(r"\D", "", vid_str), [])
@@ -376,12 +351,12 @@ def main():
         answer_ids = torch.tensor([a2id.get(a, 0) for a in answers_text], dtype=torch.long, device=device)
         
         try:
-            # 4. 执行攻击
+            # 3. 攻击
             adv_feats, acc1_clean, acc10_clean = run_direct_feature_attack(
                 clean_feat_input, questions_ids, answer_ids, model, attack_config, device
             )
             
-            # 5. 验证攻击效果
+            # 4. 评估 Adv
             with torch.no_grad():
                 Q, T, D = questions_ids.size(0), adv_feats.size(1), adv_feats.size(2)
                 adv_feats_q = adv_feats.to(device).expand(Q, T, D).contiguous()
@@ -392,10 +367,11 @@ def main():
                 logits_adv = model(adv_feats_q, questions_ids, text_mask=text_mask, video_mask=video_mask)
                 acc1_adv, acc10_adv = accuracy(logits_adv, answer_ids, topk=(1, 10))
 
-            # 6. 保存
+            # 5. 保存 .npy
             save_name = f"{vid_str}.npy"
             np.save(os.path.join(FEATS_SAVE_DIR, save_name), adv_feats.squeeze(0).numpy())
 
+            # 6. 记录 (关键修复：去掉了 [0])
             results.append({
                 'video_id': vid_str, 
                 'clean_acc1': acc1_clean, 'clean_acc10': acc10_clean,
@@ -413,7 +389,7 @@ def main():
     dist.all_gather_object(all_results, results)
 
     if is_master:
-        print("\n[Done] Aggregating MSVD results...")
+        print("\n[Done] Aggregating results...")
         flat_results = []
         for res_list in all_results: flat_results.extend(res_list)
         
@@ -433,21 +409,21 @@ def main():
             avg_a10 = sum(r['adv_acc10'] * r['num_qa'] for r in unique_results) / total_qa * 100
             
             print("\n" + "="*50)
-            print(f" MSVD FINAL REPORT (Total QA: {total_qa})")
+            print(f" FINAL REPORT (Total QA: {total_qa})")
             print("-"*50)
             print(f" Clean | Top-1: {avg_c1:.2f}% | Top-10: {avg_c10:.2f}%")
             print(f" Adv   | Top-1: {avg_a1:.2f}% | Top-10: {avg_a10:.2f}%")
             print("="*50 + "\n")
             
             ts = time.strftime('%Y%m%d-%H%M%S')
-            csv_path = os.path.join(OUT_DIR, f"result_msvd_attack_{ts}.csv")
+            csv_path = os.path.join(OUT_DIR, f"result_s3d_attack_{ts}.csv")
             with open(csv_path, 'w', newline='') as f:
                 writer = csv.DictWriter(f, fieldnames=unique_results[0].keys())
                 writer.writeheader()
                 writer.writerows(unique_results)
             print(f"CSV saved to: {csv_path}")
             
-            # Merge
+            print("[Info] Merging saved .npy files into a single .pth...")
             merged_feats = {}
             for fname in os.listdir(FEATS_SAVE_DIR):
                 if fname.endswith(".npy"):
@@ -455,12 +431,12 @@ def main():
                     arr = np.load(os.path.join(FEATS_SAVE_DIR, fname))
                     merged_feats[vid_key] = torch.from_numpy(arr)
             
-            merge_path = os.path.join(OUT_DIR, "msvd_adv_features_merged.pth")
+            merge_path = os.path.join(OUT_DIR, "adv_features_merged.pth")
             torch.save(merged_feats, merge_path)
             print(f"[Info] Merged features saved to: {merge_path}")
             
         else:
-            print("[Warning] No QA results gathered. Check if CSV IDs match Feature Keys.")
+            print("[Warning] No QA results gathered.")
 
     dist.destroy_process_group()
 

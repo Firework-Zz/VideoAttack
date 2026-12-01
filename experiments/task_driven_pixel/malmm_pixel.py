@@ -1,12 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-main_pixel_malmm_keyframe_msvd.py
-Pixel-space PGD attack for MA-LMM on MSVD dataset
-- Keep MA-LMM fps=10 frame sampling alignment
-- Keyframe-cluster shared perturbation (Representative-driven)
-- DDP data parallel over videos
-- Full MSVD ID mapping support
+malmm_pixel.py
+Pixel-space PGD attack for MA-LMM (LAVIS BLIP2 Vicuna Instruct MA-LMM)
+- Keep MA-LMM fps=10 frame sampling alignment (default: interval-based sampling like your debug script)
+- Optional timestamp-based sampling for stricter time alignment
+- Optional keyframe-cluster shared perturbation (JustAsk-style: optimize delta_key and map to all frames)
+- DDP data parallel over videos (no need to wrap model into DDP since model is frozen; we only split data)
+
+Typical usage (DDP):
+  torchrun --nproc_per_node=8 experiments/task_driven_pixel/malmm_pixel.py \
+    --base_dir /data0/data/msrvtt \
+    --log_dir /data2/codefile/fjh \
+    --out_dir /data2/codefile/fjh/data/feats_pgd_answer_pixel \
+    --qa_csv /data2/codefile/fjh/just-ask/MSRVTT-QA/test.csv \
+    --fps 10 --max_frames 20 \
+    --eps 0.031372549 --alpha 0.007843137 --steps 10 \
+    --num_keyframes 8 --qa_batch_size 4
+
+Notes:
+- Attack objective: maximize generation loss (untargeted) => delta += alpha * sign(grad(loss))
+- Model weights are frozen; gradients flow only to delta / delta_key.
 """
 
 import os
@@ -14,7 +28,6 @@ import sys
 import gc
 import csv
 import json
-import re
 import argparse
 import traceback
 from typing import Dict, List, Any, Optional, Tuple
@@ -33,6 +46,11 @@ from torch.cuda.amp import autocast
 
 from torchvision import transforms
 from transformers import LlamaTokenizer
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 from lavis.models import load_model_and_preprocess
 
 
@@ -59,9 +77,15 @@ def init_dist() -> Tuple[int, int, int, torch.device, bool]:
 
 
 # -------------------------
-# Frame sampling
+# Frame sampling (default: interval-based, aligned with your debug script)
 # -------------------------
 def sample_frames_interval(video_path: str, fps: int = 10, max_frames: Optional[int] = None) -> np.ndarray:
+    """
+    Interval-based sampling:
+      frame_interval = int(v_fps / fps)
+      take every frame_interval-th frame
+    This matches your debug sampling behavior (good for "keep original alignment").
+    """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video: {video_path}")
@@ -88,10 +112,13 @@ def sample_frames_interval(video_path: str, fps: int = 10, max_frames: Optional[
     cap.release()
     frames = np.array(frames)
     if frames.size == 0:
+        # OpenCV decode failed, fallback to ffmpeg
         frames = sample_frames_ffmpeg(video_path, fps=fps, max_frames=max_frames)
     return frames
 
 def sample_frames_ffmpeg(video_path: str, fps: int = 10, max_frames: Optional[int] = None) -> np.ndarray:
+    """Fallback decoder using ffmpeg -> raw RGB frames."""
+    # get width/height via ffprobe
     try:
         wh = subprocess.check_output([
             "ffprobe", "-v", "error",
@@ -130,7 +157,14 @@ def sample_frames_ffmpeg(video_path: str, fps: int = 10, max_frames: Optional[in
     arr = np.frombuffer(out[: n * frame_size], dtype=np.uint8)
     return arr.reshape(n, h, w, 3)
 
+
+
 def sample_frames_timestamp(video_path: str, fps: int = 10, max_frames: Optional[int] = None) -> np.ndarray:
+    """
+    Timestamp-based sampling:
+      take frames at t = n / fps
+    More stable across weird source FPS (29.97 etc), but may differ from interval-based.
+    """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video: {video_path}")
@@ -168,8 +202,9 @@ def sample_frames_timestamp(video_path: str, fps: int = 10, max_frames: Optional
     return frames
 
 
+
 # -------------------------
-# MSVD QA loading & Mapping
+# QA loading
 # -------------------------
 def load_qa_from_csv(csv_path: str) -> Dict[str, List[Dict[str, str]]]:
     vid2qa: Dict[str, List[Dict[str, str]]] = {}
@@ -179,34 +214,23 @@ def load_qa_from_csv(csv_path: str) -> Dict[str, List[Dict[str, str]]]:
     with open(csv_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            vid = row.get("video_id") or row.get("video") or row.get("id")
+            vid = row.get("video_id") or row.get("video")
             if not vid:
                 continue
-            vid = str(vid).strip()
             q = (row.get("question") or "").strip()
             a = (row.get("answer") or "").strip()
             if not q or not a:
                 continue
-            vid2qa.setdefault(vid, []).append({"question": q, "answer": a})
-    return vid2qa
 
-def build_id_mapping(base_dir: str, qa_csv_path: str) -> Dict[str, str]:
-    mapping = {}
-    qa_dir = os.path.dirname(qa_csv_path)
-    for f_path in [os.path.join(qa_dir, "youtube_mapping.txt"), os.path.join(base_dir, "youtube_mapping.txt")]:
-        if os.path.exists(f_path):
-            with open(f_path) as f:
-                for line in f:
-                    p = line.strip().split()
-                    if len(p) >= 2:
-                        mapping[p[0]] = re.sub(r"\D", "", p[1])
-            break
-    return mapping
+            # follow your msrvtt naming: "videoXXXX"
+            vid_key = vid.replace("video", "").split(".")[0]
+            vid2qa.setdefault(vid_key, []).append({"question": q, "answer": a})
+    return vid2qa
 
 
 class VideoListDataset(Dataset):
     def __init__(self, folder_path: str):
-        self.files = sorted([f for f in os.listdir(folder_path) if f.endswith((".mp4", ".avi", ".mkv"))])
+        self.files = sorted([f for f in os.listdir(folder_path) if f.endswith(".mp4")])
 
     def __len__(self) -> int:
         return len(self.files)
@@ -219,17 +243,21 @@ class VideoListDataset(Dataset):
 # Keyframe clustering (cosine k-means on frame embeddings)
 # -------------------------
 def cosine_kmeans(frame_vecs: torch.Tensor, k: int, iters: int = 10) -> torch.Tensor:
+    """
+    frame_vecs: [T, D], should be L2-normalized for cosine similarity.
+    return labels: [T] in [0, k-1]
+    """
     T, D = frame_vecs.shape
     if T <= k:
         return torch.arange(T, device=frame_vecs.device, dtype=torch.long)
 
     idx = torch.randperm(T, device=frame_vecs.device)[:k]
-    centroids = frame_vecs[idx]
+    centroids = frame_vecs[idx]  # [k, D]
     labels = None
 
     for _ in range(iters):
-        sim = frame_vecs @ centroids.t()
-        labels = sim.argmax(dim=1)
+        sim = frame_vecs @ centroids.t()   # [T, k]
+        labels = sim.argmax(dim=1)         # [T]
 
         new_centroids = []
         for ci in range(k):
@@ -247,42 +275,31 @@ def cosine_kmeans(frame_vecs: torch.Tensor, k: int, iters: int = 10) -> torch.Te
 
 @torch.no_grad()
 def build_frame_mapping_by_vit(
-    original_images_fp32: torch.Tensor,
+    original_images_fp32: torch.Tensor,  # [T,3,224,224] in [0,1]
     model,
     mean: torch.Tensor,
     std: torch.Tensor,
     device: torch.device,
     k: int,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> torch.Tensor:
+    """
+    Use MA-LMM visual encoder embeddings to cluster frames.
+    """
     norm = (original_images_fp32 - mean) / std
     norm_fp16 = norm.to(device=device, dtype=torch.float16)
 
     with autocast(enabled=True, dtype=torch.float16):
-        vit_out = model.visual_encoder(norm_fp16)
+        vit_out = model.visual_encoder(norm_fp16)   # [T, P, D] typically
         image_embeds = model.ln_vision(vit_out)
 
-    frame_vec = image_embeds.mean(dim=1).float()
+    frame_vec = image_embeds.mean(dim=1).float()    # [T, D]
     frame_vec = F.normalize(frame_vec, dim=1)
     mapping = cosine_kmeans(frame_vec, k=k, iters=10)
-
-    actual_k = int(mapping.max().item() + 1)
-    rep_idx = torch.zeros(actual_k, dtype=torch.long, device=device)
-    for ci in range(actual_k):
-        mask = (mapping == ci)
-        if not mask.any():
-            continue
-        cluster_vecs = frame_vec[mask]
-        centroid = F.normalize(cluster_vecs.mean(dim=0, keepdim=True), dim=1)
-        sims = (cluster_vecs @ centroid.t()).squeeze(1)
-        best_local_idx = sims.argmax()
-        global_indices = torch.nonzero(mask).squeeze(1)
-        rep_idx[ci] = global_indices[best_local_idx]
-
-    return mapping, rep_idx
+    return mapping
 
 
 # -------------------------
-# Pixel PGD attack (Plan B: Representative-driven)
+# Pixel PGD attack (keyframe-shared delta)
 # -------------------------
 def run_pixel_attack_on_malmm(
     frames_uint8_thwc: torch.Tensor,
@@ -299,29 +316,33 @@ def run_pixel_attack_on_malmm(
     random_start: bool = False,
     save_adv_frames: bool = False,
 ) -> Tuple[torch.Tensor, Optional[np.ndarray]]:
-
+    
+    # 1. 模型设为 Eval
     model.eval()
     model.zero_grad()
     for p in model.parameters():
         p.requires_grad = False
 
+    # 2. 图像预处理参数
     image_size = 224
     prep_transform = transforms.Compose([
         transforms.Resize((image_size, image_size), interpolation=transforms.InterpolationMode.BICUBIC),
         transforms.CenterCrop(image_size),
-        transforms.ToTensor(),
+        transforms.ToTensor(),  # -> [0,1]
     ])
 
     mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
     std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
 
+    # 3. 原始图像处理 [T, 3, 224, 224]
     processed = [prep_transform(Image.fromarray(fr.numpy())) for fr in frames_uint8_thwc]
     original_images = torch.stack(processed).to(device=device, dtype=torch.float32)
     T = original_images.shape[0]
 
+    # 4. 初始化扰动 Delta
     if num_keyframes and num_keyframes > 0:
         k = max(1, min(int(num_keyframes), T))
-        mapping, rep_idx = build_frame_mapping_by_vit(original_images, model, mean, std, device, k)
+        mapping = build_frame_mapping_by_vit(original_images, model, mean, std, device, k)
         actual_k = int(mapping.max().item() + 1)
         delta_key = torch.zeros((actual_k, 3, image_size, image_size), device=device, dtype=torch.float32, requires_grad=True)
         if random_start:
@@ -329,17 +350,17 @@ def run_pixel_attack_on_malmm(
         use_key = True
     else:
         mapping = None
-        rep_idx = None
         delta = torch.zeros_like(original_images, device=device, dtype=torch.float32, requires_grad=True)
         if random_start:
             delta.data.uniform_(-eps, eps)
         use_key = False
 
+    # 5. Tokenizer 处理 (省略部分细节，与原逻辑一致)
     questions = [x["question"] for x in qa_list]
     answers = [x["answer"] for x in qa_list]
     prompts = [f"Question: {q} Answer:" for q in questions]
     full_texts = [f"Question: {q} Answer: {a}{tokenizer.eos_token}" for q, a in zip(questions, answers)]
-
+    
     prompt_tokens = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=qmax_words).to(device)
     prompt_lens = prompt_tokens.attention_mask.sum(dim=1).long()
     full_tokens = tokenizer(full_texts, return_tensors="pt", padding=True, truncation=True).to(device)
@@ -349,19 +370,14 @@ def run_pixel_attack_on_malmm(
         model.llm_model.gradient_checkpointing_enable()
 
     try:
+        # ==================== PGD 攻击循环 ====================
         for step_idx in range(steps):
+            # (这里保持你的原逻辑不变，为了计算 Loss 更新 Delta)
+            # ...
+            # 计算 adv_images
             if use_key:
                 if delta_key.grad is not None: delta_key.grad.zero_()
-
-                delta_full_list = []
-                for t in range(T):
-                    c = mapping[t]
-                    if t == rep_idx[c]:
-                        delta_full_list.append(delta_key[c])
-                    else:
-                        delta_full_list.append(delta_key[c].detach())
-
-                delta_full = torch.stack(delta_full_list, dim=0)
+                delta_full = delta_key[mapping]
                 adv_images = torch.clamp(original_images + delta_full, 0.0, 1.0)
             else:
                 if delta.grad is not None: delta.grad.zero_()
@@ -370,16 +386,20 @@ def run_pixel_attack_on_malmm(
             norm_images = (adv_images - mean) / std
             norm_images_fp16 = norm_images.to(torch.float16)
 
+            # 前向传播计算梯度
             with autocast(enabled=True, dtype=torch.float16):
                 vit_out = model.visual_encoder(norm_images_fp16)
                 image_embeds = model.ln_vision(vit_out)
-
+                # ... (QFormer + LLM Proj + LLM Loss 计算) ...
+                # 这里为了节省篇幅简写，保持原逻辑即可，必须跑完完整的 Forward 才能拿到 Loss
+                
+                # --- 为了完整性，我把 Loss 计算部分缩略写在这里 ---
                 image_atts = torch.ones(image_embeds.size()[:-1], dtype=torch.long, device=device)
                 query_tokens = model.query_tokens.expand(image_embeds.shape[0], -1, -1)
                 query_output = model.Qformer.bert(query_embeds=query_tokens, encoder_hidden_states=image_embeds, encoder_attention_mask=image_atts, return_dict=True)
                 video_features = model.llm_proj(query_output.last_hidden_state)
                 video_feature_agg = video_features.mean(dim=0, keepdim=True)
-
+                
                 total_loss_val = 0.0
                 for i in range(0, Q, qa_batch_size):
                     bs = min(qa_batch_size, Q - i)
@@ -387,24 +407,25 @@ def run_pixel_attack_on_malmm(
                     full_input_ids = full_tokens.input_ids[i:i+bs]
                     full_attn = full_tokens.attention_mask[i:i+bs]
                     batch_prompt_lens = prompt_lens[i:i+bs]
-
+                    
                     full_text_embeds = model.llm_model.get_input_embeddings()(full_input_ids)
                     inputs_embeds = torch.cat([batch_video_input, full_text_embeds], dim=1)
                     attention_mask = torch.cat([torch.ones(batch_video_input.shape[:2], dtype=torch.long, device=device), full_attn], dim=1)
-
+                    
                     labels_text = full_input_ids.clone()
                     for r in range(bs):
                         pl = int(batch_prompt_lens[r].item())
                         labels_text[r, :pl] = -100
                     labels_text[labels_text == tokenizer.pad_token_id] = -100
                     labels = torch.cat([torch.full((bs, batch_video_input.shape[1]), -100, dtype=torch.long, device=device), labels_text], dim=1)
-
+                    
                     outputs = model.llm_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels, return_dict=True)
                     loss = outputs.loss * (bs / float(Q))
-
+                    
                     retain_graph = (i + qa_batch_size < Q)
                     loss.backward(retain_graph=retain_graph)
-
+            
+            # 更新 delta
             with torch.no_grad():
                 if use_key:
                     grad_sign = delta_key.grad.sign()
@@ -414,21 +435,31 @@ def run_pixel_attack_on_malmm(
                     grad_sign = delta.grad.sign()
                     delta.data = delta.data + alpha * grad_sign
                     delta.data = torch.clamp(delta.data, -eps, eps)
+        # ==================== 攻击结束 ====================
 
+        # ==================== 关键修改：保存特征 ====================
         with torch.no_grad(), autocast(enabled=True, dtype=torch.float16):
+            # 1. 生成最终对抗图像
             if use_key:
-                final_adv = torch.clamp(original_images + delta_key[mapping].detach(), 0.0, 1.0)
+                final_adv = torch.clamp(original_images + delta_key[mapping], 0.0, 1.0)
             else:
-                final_adv = torch.clamp(original_images + delta.detach(), 0.0, 1.0)
+                final_adv = torch.clamp(original_images + delta, 0.0, 1.0)
 
+            # 2. 归一化
             final_norm = (final_adv - mean) / std
-            adv_raw_feats = model.visual_encoder(final_norm.to(torch.float16))
 
+            # 3. [修改] 仅通过 Visual Encoder 提取 Raw Features
+            # 目标维度: [T, 257, 1408] (对应脚本 2 需要的输入，也是测试脚本需要的输入)
+            # 注意：这里千万不要加 model.ln_vision，因为脚本2和测试脚本通常会在内部加 ln_vision
+            adv_raw_feats = model.visual_encoder(final_norm.to(torch.float16))
+            
+            # 如果你有可视化需求
             adv_frames_np = None
             if save_adv_frames:
                 final_adv_cpu = final_adv.detach().cpu().clamp(0, 1)
                 adv_frames_np = (final_adv_cpu.permute(0, 2, 3, 1).numpy() * 255.0).round().astype(np.uint8)
 
+        # 返回 [T, 257, 1408] 的特征
         return adv_raw_feats.detach().cpu(), adv_frames_np
 
     finally:
@@ -444,19 +475,22 @@ def run_pixel_attack_on_malmm(
 def parse_args():
     p = argparse.ArgumentParser()
 
-    # ================= MSVD DEFAULT PATHS =================
-    p.add_argument("--base_dir", type=str, default="./data/msvd/")
+    # paths
+    p.add_argument("--base_dir", type=str, default="/data0/data/msrvtt/")
     p.add_argument("--videos_dir", type=str, default="", help="Override videos dir")
-    p.add_argument("--qa_csv", type=str, default="./data/MSVD-QA/test.csv")
-    p.add_argument("--log_dir", type=str, default="./outputs")
-    p.add_argument("--out_dir", type=str, default="./outputs/malmm_feats_pgd", help="Override out dir")
+    p.add_argument("--qa_csv", type=str, default="/data2/codefile/fjh/just-ask/MSRVTT-QA/test.csv")
+    p.add_argument("--log_dir", type=str, default="/data2/codefile/fjh")
+    p.add_argument("--out_dir", type=str, default="", help="Override out dir")
 
-    p.add_argument("--vicuna_path", type=str, default="./checkpoints/MA-LMM/llm/vicuna-7b/")
-    p.add_argument("--eva_ckpt", type=str, default="./checkpoints/MA-LMM/pretrained/eva_vit_g.pth")
-    p.add_argument("--malmm_ckpt", type=str, default="./checkpoints/MA-LMM/pretrained/instruct_blip_vicuna7b_trimmed.pth")
+    # MA-LMM / weights
+    p.add_argument("--vicuna_path", type=str, default="/data0/pretrained/MA-LMM/llm/vicuna-7b/")
+    p.add_argument("--eva_ckpt", type=str, default="/data0/pretrained/MA-LMM/pretrained/eva_vit_g.pth")
+    p.add_argument("--malmm_ckpt", type=str, default="/data0/pretrained/MA-LMM/pretrained/instruct_blip_vicuna7b_trimmed.pth")
 
+    # sampling / attack
     p.add_argument("--fps", type=int, default=10)
     p.add_argument("--max_frames", type=int, default=20)
+    # 兼容 --timestamp-sampling 和 --timestamp_sampling
     p.add_argument("--timestamp_sampling", "--timestamp-sampling", action="store_true")
 
     p.add_argument("--eps", type=float, default=8.0/255.0)
@@ -469,21 +503,27 @@ def parse_args():
     p.add_argument("--qmax_words", type=int, default=32)
     p.add_argument("--qa_batch_size", type=int, default=4)
 
+    # saving
     p.add_argument("--save_adv_frames", "--save-adv-frames", action="store_true")
     p.add_argument("--adv_frames_dir", type=str, default="")
 
+    # misc
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--verbose", action="store_true")
-
+    
+    # [Fix] 忽略 DDP 自动注入的 rank 参数
     p.add_argument("--local_rank", "--local-rank", type=int, default=0, help="Ignored")
 
+    # 使用 parse_known_args 防止因多余参数报错
     args, _ = p.parse_known_args()
     return args
+
 
 
 def save_adv_frames_as_jpg(adv_frames_uint8_thwc: np.ndarray, save_dir: str):
     os.makedirs(save_dir, exist_ok=True)
     for i, fr in enumerate(adv_frames_uint8_thwc):
+        # fr is RGB; save via PIL
         Image.fromarray(fr).save(os.path.join(save_dir, f"frame_{i:06d}.jpg"), quality=95)
 
 
@@ -505,9 +545,10 @@ def main():
         print(f"[Rank {rank}] device={device} world_size={world_size}", flush=True)
         print(f"videos_dir: {videos_dir}", flush=True)
         print(f"out_dir: {out_dir}", flush=True)
-        print(f"fps={args.fps} max_frames={args.max_frames}", flush=True)
-        print(f"PGD eps={args.eps} alpha={args.alpha} steps={args.steps} num_keyframes={args.num_keyframes}", flush=True)
+        print(f"fps={args.fps} max_frames={args.max_frames} sampling={'timestamp' if args.timestamp_sampling else 'interval'}", flush=True)
+        print(f"PGD eps={args.eps} alpha={args.alpha} steps={args.steps} num_keyframes={args.num_keyframes} random_start={args.random_start}", flush=True)
 
+    # ---- load model ----
     if is_master:
         print("[Model] Loading MA-LMM (lavis)...", flush=True)
 
@@ -523,6 +564,7 @@ def main():
         tokenizer.pad_token = tokenizer.eos_token
     model.llm_tokenizer = tokenizer
 
+    # load weights
     eva_ckpt = torch.load(args.eva_ckpt, map_location="cpu")
     model.visual_encoder.load_state_dict(eva_ckpt.get("model", eva_ckpt), strict=False)
 
@@ -537,34 +579,17 @@ def main():
     if is_master:
         print("[Model] Ready.", flush=True)
 
-    # 载入数据并构建 Mapping
+    # ---- data ----
     vid2qa = load_qa_from_csv(args.qa_csv)
-    name2id = build_id_mapping(args.base_dir, args.qa_csv)
     ds = VideoListDataset(videos_dir)
 
     remaining_indices = []
     if rank == 0:
         for idx, fname in enumerate(ds.files):
-            base = os.path.splitext(fname)[0]
-
-            # 多级匹配逻辑
-            vid_key = None
-            if base in vid2qa: vid_key = base
-            elif name2id.get(base) in vid2qa: vid_key = name2id.get(base)
-            elif f"vid{base}" in vid2qa: vid_key = f"vid{base}"
-            elif f"video{base}" in vid2qa: vid_key = f"video{base}"
-            else:
-                clean = re.sub(r"\D", "", base)
-                if clean in vid2qa: vid_key = clean
-                elif f"vid{clean}" in vid2qa: vid_key = f"vid{clean}"
-                elif f"video{clean}" in vid2qa: vid_key = f"video{clean}"
-
-            if not vid_key:
-                vid_key = re.sub(r"\D", "", base)
-
+            vid_key = fname.split("video")[-1].split(".")[0]
             if vid_key not in vid2qa:
                 continue
-            out_path = os.path.join(out_dir, f"{base}_adv_feats.pt")
+            out_path = os.path.join(out_dir, f"{fname.split('.')[0]}_adv_feats.pt")
             if os.path.exists(out_path):
                 continue
             remaining_indices.append(idx)
@@ -586,27 +611,12 @@ def main():
 
     log_path = os.path.join(args.log_dir, f"log_pixel_attack.rank{rank}.txt")
 
+    # ---- loop ----
     for batch in tqdm(loader, desc=f"[Rank {rank}]"):
         fname = batch[0]
-        base = os.path.splitext(fname)[0]
-
-        # 多级匹配逻辑
-        vid_key = None
-        if base in vid2qa: vid_key = base
-        elif name2id.get(base) in vid2qa: vid_key = name2id.get(base)
-        elif f"vid{base}" in vid2qa: vid_key = f"vid{base}"
-        elif f"video{base}" in vid2qa: vid_key = f"video{base}"
-        else:
-            clean = re.sub(r"\D", "", base)
-            if clean in vid2qa: vid_key = clean
-            elif f"vid{clean}" in vid2qa: vid_key = f"vid{clean}"
-            elif f"video{clean}" in vid2qa: vid_key = f"video{clean}"
-
-        if not vid_key:
-            vid_key = re.sub(r"\D", "", base)
-
+        vid_key = fname.split("video")[-1].split(".")[0]
         video_path = os.path.join(videos_dir, fname)
-        out_path = os.path.join(out_dir, f"{base}_adv_feats.pt")
+        out_path = os.path.join(out_dir, f"{fname.split('.')[0]}_adv_feats.pt")
 
         try:
             if args.timestamp_sampling:
@@ -621,7 +631,7 @@ def main():
             if not qa:
                 continue
 
-            frames_thwc = torch.from_numpy(np.stack(frames_np))
+            frames_thwc = torch.from_numpy(np.stack(frames_np))  # uint8 CPU [T,H,W,3]
 
             adv_feats, adv_frames = run_pixel_attack_on_malmm(
                 frames_uint8_thwc=frames_thwc,
@@ -642,7 +652,7 @@ def main():
             torch.save(adv_feats, out_path)
 
             if args.save_adv_frames and adv_frames is not None:
-                save_dir = os.path.join(adv_frames_root, base)
+                save_dir = os.path.join(adv_frames_root, fname.split(".")[0])
                 save_adv_frames_as_jpg(adv_frames, save_dir)
 
             with open(log_path, "a", encoding="utf-8") as f:

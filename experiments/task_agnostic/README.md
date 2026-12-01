@@ -29,7 +29,7 @@ export MA_LMM_INSTRUCTBLIP_CKPT=/path/to/instruct_blip_vicuna7b_trimmed.pth
 Example:
 
 ```bash
-PYTHONPATH=. python contributor_code/zfy_task_agnostic_momentum/task_agnostic_momentum_msrvtt.py \
+PYTHONPATH=. python experiments/task_agnostic/task_agnostic_momentum_msrvtt.py \
   --frame_dir data/msrvtt/frames \
   --test_json data/msrvtt/annotation/qa_test.json \
   --output_dir outputs/task_agnostic_momentum/msrvtt_frames \

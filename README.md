@@ -12,17 +12,16 @@ revision.
 
 ## Repository layout
 
-- `implementations/`: map from paper components to their exact entry points.
-- `contributor_code/`: baseline and transfer implementations supplied by the
-  collaborating authors, separated by method and documented provenance.
-- `main_pixel_malmm.py`: original MA-LMM pixel-space attack.
-- `main_pixel_malmm_keyframe.py`: task-driven keyframe-aware pixel attack for
-  MSRVTT-QA.
-- `main_pixel_malmm_keyframe_msvd.py`: task-driven keyframe-aware pixel attack
-  for MSVD-QA.
-- `main_feature_*.py`: representation-space attack utilities.
-- `main_feature_justask*.py`: JustAsk evaluation and feature-space attacks.
-- `modern_qwen/`: Qwen3-VL attack, evaluation, and matched-control code.
+- `experiments/task_agnostic/`: task-agnostic feature-disruption PGD with
+  Momentum.
+- `experiments/task_driven_pixel/`: task-driven pixel-space attacks, including
+  the keyframe-aware implementation.
+- `experiments/task_driven_representation/`: task-driven representation-space
+  attacks.
+- `experiments/transfer/`: Momentum-based cross-model transfer attack.
+- `experiments/qwen3vl/`: Qwen3-VL attack, evaluation, and matched-control
+  code.
+- `tools/`: feature extraction and official-feature evaluation utilities.
 - `MA-LMM/`, `FrozenBilm/`, `just-ask/`, `lavis/`: model and dataset support
   code used by the experiments.
 
@@ -31,9 +30,9 @@ not included.
 
 The task-agnostic PGD baseline uses Momentum, while the task-driven
 keyframe-aware pixel attack uses direct sign-PGD. See
-[`implementations/README.md`](implementations/README.md) and
-[`contributor_code/README.md`](contributor_code/README.md) before modifying or
-combining the attack scripts.
+[`experiments/README.md`](experiments/README.md) and
+[`experiments/CONTRIBUTOR_CODE.md`](experiments/CONTRIBUTOR_CODE.md) before
+modifying or combining the attack scripts.
 
 ## Installation
 
@@ -41,7 +40,7 @@ The base model experiments use the dependencies listed in `requirements.txt`.
 Qwen3-VL has newer dependencies and can be installed separately:
 
 ```bash
-pip install -r modern_qwen/requirements.txt
+pip install -r experiments/qwen3vl/requirements.txt
 ```
 
 ## Data and checkpoints
@@ -68,7 +67,7 @@ All dataset and checkpoint arguments can be overridden from the command line.
 ## MA-LMM keyframe-aware attack
 
 ```bash
-python main_pixel_malmm_keyframe.py \
+PYTHONPATH=. python experiments/task_driven_pixel/malmm_pixel_keyframe_msrvtt.py \
   --base_dir data/msrvtt/ \
   --qa_csv just-ask/MSRVTT-QA/test.csv \
   --vicuna_path checkpoints/MA-LMM/llm/vicuna-7b/ \
@@ -77,13 +76,14 @@ python main_pixel_malmm_keyframe.py \
   --num_keyframes 8 --steps 10
 ```
 
-For MSVD-QA, use `main_pixel_malmm_keyframe_msvd.py` with the corresponding
-dataset and QA paths.
+For MSVD-QA, use
+`experiments/task_driven_pixel/malmm_pixel_keyframe_msvd.py` with the
+corresponding dataset and QA paths.
 
 ## Qwen3-VL evaluation and attacks
 
 ```bash
-python modern_qwen/qwen3vl_eval_attack.py \
+python experiments/qwen3vl/qwen3vl_eval_attack.py \
   --dataset nextqa \
   --attack both \
   --model-path Qwen/Qwen3-VL-8B-Instruct \
@@ -96,7 +96,7 @@ The matched-iteration control between the task-driven pixel objective and the
 task-agnostic feature-disruption objective is available in:
 
 ```bash
-python modern_qwen/qwen3vl_taskagnostic_control.py \
+python experiments/qwen3vl/qwen3vl_taskagnostic_control.py \
   --dataset nextqa \
   --limit 100 \
   --steps 10 \
@@ -105,7 +105,8 @@ python modern_qwen/qwen3vl_taskagnostic_control.py \
 
 If FlashAttention is unavailable, set `QWEN3VL_ATTN=eager`.
 
-See `modern_qwen/README.md` for dataset arguments and sharded execution.
+See `experiments/qwen3vl/README.md` for dataset arguments and sharded
+execution.
 
 ## Citation
 

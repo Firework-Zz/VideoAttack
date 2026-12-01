@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-main_pixel_malmm_keyframe.py
-Pixel-space PGD attack for MA-LMM (LAVIS BLIP2 Vicuna Instruct MA-LMM)
-- Keep MA-LMM fps=10 frame sampling alignment (default: interval-based sampling)
-- Optional timestamp-based sampling for stricter time alignment
-- Keyframe-cluster shared perturbation (Plan B: Representative-driven Shared Perturbation)
+malmm_pixel_keyframe_msvd.py
+Pixel-space PGD attack for MA-LMM on MSVD dataset
+- Keep MA-LMM fps=10 frame sampling alignment
+- Keyframe-cluster shared perturbation (Representative-driven)
 - DDP data parallel over videos
+- Full MSVD ID mapping support
 """
 
 import os
@@ -14,6 +14,7 @@ import sys
 import gc
 import csv
 import json
+import re
 import argparse
 import traceback
 from typing import Dict, List, Any, Optional, Tuple
@@ -32,6 +33,11 @@ from torch.cuda.amp import autocast
 
 from torchvision import transforms
 from transformers import LlamaTokenizer
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 from lavis.models import load_model_and_preprocess
 
 
@@ -168,7 +174,7 @@ def sample_frames_timestamp(video_path: str, fps: int = 10, max_frames: Optional
 
 
 # -------------------------
-# QA loading
+# MSVD QA loading & Mapping
 # -------------------------
 def load_qa_from_csv(csv_path: str) -> Dict[str, List[Dict[str, str]]]:
     vid2qa: Dict[str, List[Dict[str, str]]] = {}
@@ -178,22 +184,34 @@ def load_qa_from_csv(csv_path: str) -> Dict[str, List[Dict[str, str]]]:
     with open(csv_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            vid = row.get("video_id") or row.get("video")
+            vid = row.get("video_id") or row.get("video") or row.get("id")
             if not vid:
                 continue
+            vid = str(vid).strip()
             q = (row.get("question") or "").strip()
             a = (row.get("answer") or "").strip()
             if not q or not a:
                 continue
-
-            vid_key = vid.replace("video", "").split(".")[0]
-            vid2qa.setdefault(vid_key, []).append({"question": q, "answer": a})
+            vid2qa.setdefault(vid, []).append({"question": q, "answer": a})
     return vid2qa
+
+def build_id_mapping(base_dir: str, qa_csv_path: str) -> Dict[str, str]:
+    mapping = {}
+    qa_dir = os.path.dirname(qa_csv_path)
+    for f_path in [os.path.join(qa_dir, "youtube_mapping.txt"), os.path.join(base_dir, "youtube_mapping.txt")]:
+        if os.path.exists(f_path):
+            with open(f_path) as f:
+                for line in f:
+                    p = line.strip().split()
+                    if len(p) >= 2:
+                        mapping[p[0]] = re.sub(r"\D", "", p[1])
+            break
+    return mapping
 
 
 class VideoListDataset(Dataset):
     def __init__(self, folder_path: str):
-        self.files = sorted([f for f in os.listdir(folder_path) if f.endswith(".mp4")])
+        self.files = sorted([f for f in os.listdir(folder_path) if f.endswith((".mp4", ".avi", ".mkv"))])
 
     def __len__(self) -> int:
         return len(self.files)
@@ -241,10 +259,6 @@ def build_frame_mapping_by_vit(
     device: torch.device,
     k: int,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """
-    Use MA-LMM visual encoder embeddings to cluster frames and find representative keyframes.
-    Returns: mapping (frame to cluster), rep_idx (cluster to representative frame index)
-    """
     norm = (original_images_fp32 - mean) / std
     norm_fp16 = norm.to(device=device, dtype=torch.float16)
 
@@ -256,7 +270,6 @@ def build_frame_mapping_by_vit(
     frame_vec = F.normalize(frame_vec, dim=1)
     mapping = cosine_kmeans(frame_vec, k=k, iters=10)
 
-    # 选出每个簇的中心关键帧 (Plan B 核心修改)
     actual_k = int(mapping.max().item() + 1)
     rep_idx = torch.zeros(actual_k, dtype=torch.long, device=device)
     for ci in range(actual_k):
@@ -292,13 +305,11 @@ def run_pixel_attack_on_malmm(
     save_adv_frames: bool = False,
 ) -> Tuple[torch.Tensor, Optional[np.ndarray]]:
 
-    # 1. 模型设为 Eval
     model.eval()
     model.zero_grad()
     for p in model.parameters():
         p.requires_grad = False
 
-    # 2. 图像预处理参数
     image_size = 224
     prep_transform = transforms.Compose([
         transforms.Resize((image_size, image_size), interpolation=transforms.InterpolationMode.BICUBIC),
@@ -309,12 +320,10 @@ def run_pixel_attack_on_malmm(
     mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
     std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
 
-    # 3. 原始图像处理 [T, 3, 224, 224]
     processed = [prep_transform(Image.fromarray(fr.numpy())) for fr in frames_uint8_thwc]
     original_images = torch.stack(processed).to(device=device, dtype=torch.float32)
     T = original_images.shape[0]
 
-    # 4. 初始化扰动 Delta
     if num_keyframes and num_keyframes > 0:
         k = max(1, min(int(num_keyframes), T))
         mapping, rep_idx = build_frame_mapping_by_vit(original_images, model, mean, std, device, k)
@@ -331,7 +340,6 @@ def run_pixel_attack_on_malmm(
             delta.data.uniform_(-eps, eps)
         use_key = False
 
-    # 5. Tokenizer 处理
     questions = [x["question"] for x in qa_list]
     answers = [x["answer"] for x in qa_list]
     prompts = [f"Question: {q} Answer:" for q in questions]
@@ -346,10 +354,7 @@ def run_pixel_attack_on_malmm(
         model.llm_model.gradient_checkpointing_enable()
 
     try:
-        # ==================== PGD 攻击循环 ====================
         for step_idx in range(steps):
-
-            # 计算 adv_images (Plan B 核心修改)
             if use_key:
                 if delta_key.grad is not None: delta_key.grad.zero_()
 
@@ -357,10 +362,8 @@ def run_pixel_attack_on_malmm(
                 for t in range(T):
                     c = mapping[t]
                     if t == rep_idx[c]:
-                        # 关键帧：保留梯度
                         delta_full_list.append(delta_key[c])
                     else:
-                        # 非关键帧：切断梯度，仅复用扰动值
                         delta_full_list.append(delta_key[c].detach())
 
                 delta_full = torch.stack(delta_full_list, dim=0)
@@ -372,7 +375,6 @@ def run_pixel_attack_on_malmm(
             norm_images = (adv_images - mean) / std
             norm_images_fp16 = norm_images.to(torch.float16)
 
-            # 前向传播计算梯度
             with autocast(enabled=True, dtype=torch.float16):
                 vit_out = model.visual_encoder(norm_images_fp16)
                 image_embeds = model.ln_vision(vit_out)
@@ -408,7 +410,6 @@ def run_pixel_attack_on_malmm(
                     retain_graph = (i + qa_batch_size < Q)
                     loss.backward(retain_graph=retain_graph)
 
-            # 更新 delta
             with torch.no_grad():
                 if use_key:
                     grad_sign = delta_key.grad.sign()
@@ -418,23 +419,16 @@ def run_pixel_attack_on_malmm(
                     grad_sign = delta.grad.sign()
                     delta.data = delta.data + alpha * grad_sign
                     delta.data = torch.clamp(delta.data, -eps, eps)
-        # ==================== 攻击结束 ====================
 
-        # ==================== 保存特征 ====================
         with torch.no_grad(), autocast(enabled=True, dtype=torch.float16):
-            # 1. 生成最终对抗图像 (为防止显存泄露，附加 detach)
             if use_key:
                 final_adv = torch.clamp(original_images + delta_key[mapping].detach(), 0.0, 1.0)
             else:
                 final_adv = torch.clamp(original_images + delta.detach(), 0.0, 1.0)
 
-            # 2. 归一化
             final_norm = (final_adv - mean) / std
-
-            # 3. 仅通过 Visual Encoder 提取 Raw Features
             adv_raw_feats = model.visual_encoder(final_norm.to(torch.float16))
 
-            # 可视化需求
             adv_frames_np = None
             if save_adv_frames:
                 final_adv_cpu = final_adv.detach().cpu().clamp(0, 1)
@@ -455,11 +449,12 @@ def run_pixel_attack_on_malmm(
 def parse_args():
     p = argparse.ArgumentParser()
 
-    p.add_argument("--base_dir", type=str, default="./data/msrvtt/")
+    # ================= MSVD DEFAULT PATHS =================
+    p.add_argument("--base_dir", type=str, default="./data/msvd/")
     p.add_argument("--videos_dir", type=str, default="", help="Override videos dir")
-    p.add_argument("--qa_csv", type=str, default="./just-ask/MSRVTT-QA/test.csv")
+    p.add_argument("--qa_csv", type=str, default="./data/MSVD-QA/test.csv")
     p.add_argument("--log_dir", type=str, default="./outputs")
-    p.add_argument("--out_dir", type=str, default="", help="Override out dir")
+    p.add_argument("--out_dir", type=str, default="./outputs/malmm_feats_pgd", help="Override out dir")
 
     p.add_argument("--vicuna_path", type=str, default="./checkpoints/MA-LMM/llm/vicuna-7b/")
     p.add_argument("--eva_ckpt", type=str, default="./checkpoints/MA-LMM/pretrained/eva_vit_g.pth")
@@ -506,7 +501,7 @@ def main():
         np.random.seed(args.seed + rank)
 
     videos_dir = args.videos_dir if args.videos_dir else os.path.join(args.base_dir, "videos")
-    out_dir = args.out_dir if args.out_dir else os.path.join(args.log_dir, "data/feats_pgd_answer_keyframe")
+    out_dir = args.out_dir if args.out_dir else os.path.join(args.log_dir, "data/feats_pgd_answer_pixel")
     os.makedirs(out_dir, exist_ok=True)
 
     adv_frames_root = args.adv_frames_dir if args.adv_frames_dir else os.path.join(out_dir, "adv_frames")
@@ -515,8 +510,8 @@ def main():
         print(f"[Rank {rank}] device={device} world_size={world_size}", flush=True)
         print(f"videos_dir: {videos_dir}", flush=True)
         print(f"out_dir: {out_dir}", flush=True)
-        print(f"fps={args.fps} max_frames={args.max_frames} sampling={'timestamp' if args.timestamp_sampling else'interval'}", flush=True)
-        print(f"PGD eps={args.eps} alpha={args.alpha} steps={args.steps} num_keyframes={args.num_keyframes} random_start={args.random_start}", flush=True)
+        print(f"fps={args.fps} max_frames={args.max_frames}", flush=True)
+        print(f"PGD eps={args.eps} alpha={args.alpha} steps={args.steps} num_keyframes={args.num_keyframes}", flush=True)
 
     if is_master:
         print("[Model] Loading MA-LMM (lavis)...", flush=True)
@@ -547,16 +542,34 @@ def main():
     if is_master:
         print("[Model] Ready.", flush=True)
 
+    # 载入数据并构建 Mapping
     vid2qa = load_qa_from_csv(args.qa_csv)
+    name2id = build_id_mapping(args.base_dir, args.qa_csv)
     ds = VideoListDataset(videos_dir)
 
     remaining_indices = []
     if rank == 0:
         for idx, fname in enumerate(ds.files):
-            vid_key = fname.split("video")[-1].split(".")[0]
+            base = os.path.splitext(fname)[0]
+
+            # 多级匹配逻辑
+            vid_key = None
+            if base in vid2qa: vid_key = base
+            elif name2id.get(base) in vid2qa: vid_key = name2id.get(base)
+            elif f"vid{base}" in vid2qa: vid_key = f"vid{base}"
+            elif f"video{base}" in vid2qa: vid_key = f"video{base}"
+            else:
+                clean = re.sub(r"\D", "", base)
+                if clean in vid2qa: vid_key = clean
+                elif f"vid{clean}" in vid2qa: vid_key = f"vid{clean}"
+                elif f"video{clean}" in vid2qa: vid_key = f"video{clean}"
+
+            if not vid_key:
+                vid_key = re.sub(r"\D", "", base)
+
             if vid_key not in vid2qa:
                 continue
-            out_path = os.path.join(out_dir, f"{fname.split('.')[0]}_adv_feats.pt")
+            out_path = os.path.join(out_dir, f"{base}_adv_feats.pt")
             if os.path.exists(out_path):
                 continue
             remaining_indices.append(idx)
@@ -580,9 +593,25 @@ def main():
 
     for batch in tqdm(loader, desc=f"[Rank {rank}]"):
         fname = batch[0]
-        vid_key = fname.split("video")[-1].split(".")[0]
+        base = os.path.splitext(fname)[0]
+
+        # 多级匹配逻辑
+        vid_key = None
+        if base in vid2qa: vid_key = base
+        elif name2id.get(base) in vid2qa: vid_key = name2id.get(base)
+        elif f"vid{base}" in vid2qa: vid_key = f"vid{base}"
+        elif f"video{base}" in vid2qa: vid_key = f"video{base}"
+        else:
+            clean = re.sub(r"\D", "", base)
+            if clean in vid2qa: vid_key = clean
+            elif f"vid{clean}" in vid2qa: vid_key = f"vid{clean}"
+            elif f"video{clean}" in vid2qa: vid_key = f"video{clean}"
+
+        if not vid_key:
+            vid_key = re.sub(r"\D", "", base)
+
         video_path = os.path.join(videos_dir, fname)
-        out_path = os.path.join(out_dir, f"{fname.split('.')[0]}_adv_feats.pt")
+        out_path = os.path.join(out_dir, f"{base}_adv_feats.pt")
 
         try:
             if args.timestamp_sampling:
@@ -618,7 +647,7 @@ def main():
             torch.save(adv_feats, out_path)
 
             if args.save_adv_frames and adv_frames is not None:
-                save_dir = os.path.join(adv_frames_root, fname.split(".")[0])
+                save_dir = os.path.join(adv_frames_root, base)
                 save_adv_frames_as_jpg(adv_frames, save_dir)
 
             with open(log_path, "a", encoding="utf-8") as f:

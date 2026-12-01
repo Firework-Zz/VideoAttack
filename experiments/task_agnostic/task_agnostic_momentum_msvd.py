@@ -6,7 +6,13 @@ import os
 import json
 import gc
 import shutil
+import sys
 from pathlib import Path
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
 from lavis.models import load_model
 from lavis.models.blip2_models.blip2 import Blip2Base
 import cv2
