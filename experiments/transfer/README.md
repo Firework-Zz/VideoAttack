@@ -7,6 +7,8 @@ models.
 
 This is a transfer-attack implementation and is distinct from the
 task-agnostic feature-disruption baseline in `experiments/task_agnostic/`.
+The local `data/`, `model/`, and `util.py` modules preserve the implementation's
+original runtime dependencies without relying on the author's server layout.
 
 Run from the repository root:
 

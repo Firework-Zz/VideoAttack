@@ -14,8 +14,9 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 JUSTASK_ROOT = REPO_ROOT / "just-ask"
-if str(JUSTASK_ROOT) not in sys.path:
-    sys.path.insert(0, str(JUSTASK_ROOT))
+TRANSFER_ROOT = Path(__file__).resolve().parent
+if str(TRANSFER_ROOT) not in sys.path:
+    sys.path.insert(0, str(TRANSFER_ROOT))
 
 from data.videoqa_loader import VideoQADataset, videoqa_collate_fn
 from model import JustAskModel

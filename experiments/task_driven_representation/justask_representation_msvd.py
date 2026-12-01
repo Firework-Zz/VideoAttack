@@ -36,8 +36,14 @@ except ImportError:
     sys.exit(1)
 
 # --- MSVD 数据路径 ---
-DATA_BASE_DIR = "/data0/data/msvd/" 
-MSVD_QA_ROOT = "/data0/data/MSVD-QA"
+DATA_BASE_DIR = os.getenv(
+    "MSVD_DATA_DIR",
+    os.path.join(PROJ_ROOT, "data", "msvd"),
+)
+MSVD_QA_ROOT = os.getenv(
+    "MSVD_QA_ROOT",
+    os.path.join(PROJ_ROOT, "data", "MSVD-QA"),
+)
 
 # [关键] 原始干净特征文件路径
 # 注意：代码是对特征进行攻击，需要加载提取好的 .pth 特征文件
@@ -49,13 +55,27 @@ ANS_CSV = os.path.join(MSVD_QA_ROOT, "test.csv")
 VOCAB_PATH = os.path.join(MSVD_QA_ROOT, "vocab.json")
 
 # 模型权重
-PRETRAIN_PATH = "/data0/pretrained/justask_checkpoints/ckpt_ft_msvdqa.pth"
-BERT_PATH = "/data0/pretrained/distilbert-base-uncased"
+PRETRAIN_PATH = os.getenv(
+    "JUSTASK_MSVD_CHECKPOINT",
+    os.path.join(
+        PROJ_ROOT,
+        "checkpoints",
+        "JustAsk",
+        "ckpt_ft_msvdqa.pth",
+    ),
+)
+BERT_PATH = os.getenv(
+    "JUSTASK_BERT_PATH",
+    os.path.join(PROJ_ROOT, "checkpoints", "distilbert-base-uncased"),
+)
 # S3D_WEIGHT_PATH 在特征攻击代码中不需要，除非你要现场提取特征
 
 # --- 输出路径 ---
-RESULTS_BASE_DIR = "/data2/codefile/fjh/data/"
-OUT_DIR = os.path.join(RESULTS_BASE_DIR, "feats_justask_msvd_attack") # 修改输出目录名
+RESULTS_BASE_DIR = os.getenv(
+    "JUSTASK_RESULTS_DIR",
+    os.path.join(PROJ_ROOT, "outputs", "justask_representation_msvd"),
+)
+OUT_DIR = RESULTS_BASE_DIR
 FEATS_SAVE_DIR = os.path.join(OUT_DIR, "adv_features_npy")
 
 # --- 模型参数 ---

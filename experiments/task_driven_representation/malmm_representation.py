@@ -33,13 +33,34 @@ EARLY_STOP_PATIENCE = 5
 EARLY_STOP_THRESHOLD = 1e-4 
 
 # 【数据路径】
-CLEAN_FEATS_DIR = "/data2/codefile/fjh/data/feats_pgd_answer_clean"
-OUT_DIR = "/data2/codefile/fjh/data/feats_pgd_feature" 
-QA_CSV_PATH = "/data2/codefile/fjh/just-ask/MSRVTT-QA/test.csv"
+CLEAN_FEATS_DIR = os.getenv(
+    "MA_LMM_CLEAN_FEATS_DIR",
+    os.path.join(project_root, "data", "msrvtt", "clean_features"),
+)
+OUT_DIR = os.getenv(
+    "MA_LMM_REPRESENTATION_OUTPUT_DIR",
+    os.path.join(project_root, "outputs", "task_driven_representation"),
+)
+QA_CSV_PATH = os.getenv(
+    "MSRVTT_QA_CSV",
+    os.path.join(project_root, "just-ask", "MSRVTT-QA", "test.csv"),
+)
 
 # 【模型路径】
-VICUNA_PATH = "/data0/pretrained/MA-LMM/llm/vicuna-7b/"
-MALMM_CKPT_PATH = "/data0/pretrained/MA-LMM/saved_model/MSRVTT_qa/checkpoint_best.pth"
+VICUNA_PATH = os.getenv(
+    "MA_LMM_VICUNA_PATH",
+    os.path.join(project_root, "checkpoints", "MA-LMM", "llm", "vicuna-7b"),
+)
+MALMM_CKPT_PATH = os.getenv(
+    "MA_LMM_CHECKPOINT",
+    os.path.join(
+        project_root,
+        "checkpoints",
+        "MA-LMM",
+        "pretrained",
+        "instruct_blip_vicuna7b_trimmed.pth",
+    ),
+)
 
 # 【显卡配置】
 TARGET_GPUS = [0,1,2,3]

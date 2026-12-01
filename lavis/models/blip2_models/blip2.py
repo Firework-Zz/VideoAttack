@@ -43,6 +43,18 @@ from transformers.modeling_outputs import (
     TokenClassifierOutput,
 )
 
+BERT_BASE_PATH = os.getenv(
+    "LAVIS_BERT_PATH",
+    os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        "..",
+        "..",
+        "checkpoints",
+        "bert-base-uncased",
+    ),
+)
+
 class MBBertSelfAttention(BertSelfAttention):
     def forward(
         self,
@@ -188,7 +200,7 @@ class MBBertSelfAttention(BertSelfAttention):
 class Blip2Base(BaseModel):
     @classmethod
     def init_tokenizer(cls, truncation_side="right"):
-        bert_path = "/data2/codefile/zfy_videoattack/bert-base-uncased"
+        bert_path = BERT_BASE_PATH
         tokenizer = BertTokenizer.from_pretrained(bert_path, truncation_side=truncation_side)
         tokenizer.add_special_tokens({"bos_token": "[DEC]"})
         return tokenizer
@@ -205,7 +217,7 @@ class Blip2Base(BaseModel):
 
     @classmethod
     def init_Qformer(cls, num_query_token, vision_width, cross_attention_freq=2, memory_bank_length=0, num_frames=0):
-        bert_path = "/data2/codefile/zfy_videoattack/bert-base-uncased"
+        bert_path = BERT_BASE_PATH
         encoder_config = BertConfig.from_pretrained(bert_path)
         encoder_config.encoder_width = vision_width
         # insert cross-attention layer every other block

@@ -106,8 +106,11 @@ class MSRVTTVQAEvalDataset(MSRVTTVQADataset):
         question_id = self.question_id_list[index]
         ann = self.annotation[question_id]
         
-        # 1. 你的特征存放路径 (硬编码写死，防止配置出错)
-        feature_root = "/data2/codefile/fjh/data/feats_pgd_feature"
+        # 1. Feature directory from the evaluation config.
+        feature_root = self.adv_feats_dir or os.getenv(
+            "MSRVTT_ADV_FEATURE_DIR",
+            os.path.join("outputs", "malmm_representation"),
+        )
         
         # 2. 获取视频名称 (MSRVTT 中通常是 video0, video1...)
         video_name = ann['video']

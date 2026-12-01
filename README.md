@@ -26,6 +26,15 @@ revision.
 Datasets, model weights, generated features, logs, and evaluation outputs are
 not included.
 
+## Import layout
+
+The top-level `lavis/` package is the importable runtime used by the
+MA-LMM-based attack scripts. `MA-LMM/lavis/` is the model repository's own
+copy and contains additional model-specific files. They are not identical, so
+they are intentionally kept in their existing locations. The attack entry
+points add the repository root to `sys.path`; no global `PYTHONPATH` setup is
+required for those scripts.
+
 The task-agnostic PGD baseline uses Momentum, while the task-driven
 keyframe-aware pixel attack uses direct sign-PGD. See
 [`experiments/README.md`](experiments/README.md) before modifying or combining

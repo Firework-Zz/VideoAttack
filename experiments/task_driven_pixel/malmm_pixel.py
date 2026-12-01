@@ -10,10 +10,10 @@ Pixel-space PGD attack for MA-LMM (LAVIS BLIP2 Vicuna Instruct MA-LMM)
 
 Typical usage (DDP):
   torchrun --nproc_per_node=8 experiments/task_driven_pixel/malmm_pixel.py \
-    --base_dir /data0/data/msrvtt \
-    --log_dir /data2/codefile/fjh \
-    --out_dir /data2/codefile/fjh/data/feats_pgd_answer_pixel \
-    --qa_csv /data2/codefile/fjh/just-ask/MSRVTT-QA/test.csv \
+    --base_dir data/msrvtt/ \
+    --log_dir outputs \
+    --out_dir outputs/task_driven_pixel \
+    --qa_csv just-ask/MSRVTT-QA/test.csv \
     --fps 10 --max_frames 20 \
     --eps 0.031372549 --alpha 0.007843137 --steps 10 \
     --num_keyframes 8 --qa_batch_size 4
@@ -476,16 +476,44 @@ def parse_args():
     p = argparse.ArgumentParser()
 
     # paths
-    p.add_argument("--base_dir", type=str, default="/data0/data/msrvtt/")
+    p.add_argument(
+        "--base_dir",
+        type=str,
+        default=os.path.join(REPO_ROOT, "data", "msrvtt"),
+    )
     p.add_argument("--videos_dir", type=str, default="", help="Override videos dir")
-    p.add_argument("--qa_csv", type=str, default="/data2/codefile/fjh/just-ask/MSRVTT-QA/test.csv")
-    p.add_argument("--log_dir", type=str, default="/data2/codefile/fjh")
+    p.add_argument(
+        "--qa_csv",
+        type=str,
+        default=os.path.join(REPO_ROOT, "just-ask", "MSRVTT-QA", "test.csv"),
+    )
+    p.add_argument("--log_dir", type=str, default=os.path.join(REPO_ROOT, "outputs"))
     p.add_argument("--out_dir", type=str, default="", help="Override out dir")
 
     # MA-LMM / weights
-    p.add_argument("--vicuna_path", type=str, default="/data0/pretrained/MA-LMM/llm/vicuna-7b/")
-    p.add_argument("--eva_ckpt", type=str, default="/data0/pretrained/MA-LMM/pretrained/eva_vit_g.pth")
-    p.add_argument("--malmm_ckpt", type=str, default="/data0/pretrained/MA-LMM/pretrained/instruct_blip_vicuna7b_trimmed.pth")
+    p.add_argument(
+        "--vicuna_path",
+        type=str,
+        default=os.path.join(REPO_ROOT, "checkpoints", "MA-LMM", "llm", "vicuna-7b"),
+    )
+    p.add_argument(
+        "--eva_ckpt",
+        type=str,
+        default=os.path.join(
+            REPO_ROOT, "checkpoints", "MA-LMM", "pretrained", "eva_vit_g.pth"
+        ),
+    )
+    p.add_argument(
+        "--malmm_ckpt",
+        type=str,
+        default=os.path.join(
+            REPO_ROOT,
+            "checkpoints",
+            "MA-LMM",
+            "pretrained",
+            "instruct_blip_vicuna7b_trimmed.pth",
+        ),
+    )
 
     # sampling / attack
     p.add_argument("--fps", type=int, default=10)

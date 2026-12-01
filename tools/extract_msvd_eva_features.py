@@ -18,7 +18,7 @@ from torchvision.transforms.functional import InterpolationMode
 
 # ================= 0. 环境与路径 =================
 current_file_path = os.path.abspath(__file__)
-project_root = os.path.dirname(os.path.dirname(os.path.dirname(current_file_path)))
+project_root = os.path.dirname(os.path.dirname(current_file_path))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
@@ -32,10 +32,18 @@ except ImportError:
         sys.exit(1)
 
 # ================= 1. 配置参数 =================
-FRAMES_ROOT = "/data0/data/msrvtt/frames_attack"
-LOCAL_WEIGHT_PATH = "/data0/pretrained/MA-LMM/pretrained/eva_vit_g.pth"
-# 建议输出到一个新文件夹，避免和之前错误的文件混淆
-OUTPUT_DIR = "/data2/codefile/fjh/data/msvd_malmm_to_frozen" 
+FRAMES_ROOT = os.getenv(
+    "MSVD_FRAMES_ROOT",
+    os.path.join(project_root, "data", "msvd", "frames"),
+)
+LOCAL_WEIGHT_PATH = os.getenv(
+    "MA_LMM_EVA_VIT_CKPT",
+    os.path.join(project_root, "checkpoints", "MA-LMM", "pretrained", "eva_vit_g.pth"),
+)
+OUTPUT_DIR = os.getenv(
+    "MSVD_EVA_FEATURE_OUTPUT_DIR",
+    os.path.join(project_root, "outputs", "msvd_eva_features"),
+)
 
 NUM_FRAMES = 10
 BATCH_SIZE = 16

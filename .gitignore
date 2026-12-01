@@ -34,3 +34,9 @@ venv/
 *.safetensors
 
 just-ask/log_extract_gpu*.txt
+
+# Small runtime modules required by the integrated transfer attack.
+!experiments/transfer/data/
+!experiments/transfer/data/**
+experiments/transfer/data/**/__pycache__/
+experiments/transfer/data/**/*.py[cod]

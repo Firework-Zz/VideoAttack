@@ -10,7 +10,7 @@ model:
   vit_precision: "fp16"
   freeze_vit: False
   num_query_token: 32
-  llm_model: "/data0/pretrained/MA-LMM/llm/vicuna-7b"
+  llm_model: "checkpoints/MA-LMM/llm/vicuna-7b"
   load_in_8bit: True  # 保持 8bit 省显存
 
 datasets:
@@ -36,21 +36,21 @@ datasets:
     # 【核心配置】开启特征读取，去读 .pt 文件
     use_adv_feats: True 
     # 指向刚才提取脚本 main_pixel_malmm_clean_final.py 的输出目录
-    adv_feats_dir: "/data2/codefile/fjh/data/feats_clean_final_correct"
+    adv_feats_dir: "outputs/malmm_clean_features"
 
     build_info:
         annotations:
             # 指向刚才生成的强制字典格式 Mini 集 (跑通后可换回 qa_test_fixed.json)
             train:
-                storage: /data0/data/msrvtt/annotation/qa_mini_final.json
-                ans2label: /data0/data/msrvtt/annotation/qa_ans2label.json
+                storage: data/msrvtt/annotation/qa_mini_final.json
+                ans2label: data/msrvtt/annotation/qa_ans2label.json
             val:
-                storage: /data0/data/msrvtt/annotation/qa_mini_final.json
+                storage: data/msrvtt/annotation/qa_mini_final.json
             test:
-                storage: /data0/data/msrvtt/annotation/qa_mini_final.json
+                storage: data/msrvtt/annotation/qa_mini_final.json
         images: 
             # 这里的路径只要真实存在即可，为了骗过 Builder 检查
-            storage: /data2/codefile/fjh/data/feats_clean_final_correct
+            storage: outputs/malmm_clean_features
 
 run:
   task: vqa

@@ -15,8 +15,8 @@ from torch.utils.data import DataLoader
 # -----------------------------------------------------------------------------
 # 1. 配置与路径
 # -----------------------------------------------------------------------------
-JUSTASK_ROOT = "/data2/codefile/fjh/just-ask"
-PROJ_ROOT = "/data2/codefile/fjh"
+PROJ_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+JUSTASK_ROOT = os.path.join(PROJ_ROOT, "just-ask")
 if PROJ_ROOT not in sys.path: sys.path.insert(0, PROJ_ROOT)
 if JUSTASK_ROOT not in sys.path: sys.path.insert(0, JUSTASK_ROOT)
 
@@ -27,13 +27,27 @@ except ImportError as e:
     sys.exit(1)
 
 # [关键输入] 官方特征文件路径
-OFFICIAL_FEAT_PATH = "/data0/data/msrvtt/MSRVTT-QA/s3d.pth"
+OFFICIAL_FEAT_PATH = os.getenv(
+    "MSRVTT_S3D_FEATURES",
+    os.path.join(PROJ_ROOT, "data", "msrvtt", "MSRVTT-QA", "s3d.pth"),
+)
 
 # 其他路径
 ANS_CSV = os.path.join(JUSTASK_ROOT, "MSRVTT-QA/test.csv")
 VOCAB_PATH = os.path.join(JUSTASK_ROOT, "MSRVTT-QA/vocab.json")
-PRETRAIN_PATH = "/data0/pretrained/justask_checkpoints/ckpt_ft_msrvttqa.pth"
-BERT_PATH = "/data0/pretrained/distilbert-base-uncased"
+PRETRAIN_PATH = os.getenv(
+    "JUSTASK_MSRVTT_CHECKPOINT",
+    os.path.join(
+        PROJ_ROOT,
+        "checkpoints",
+        "JustAsk",
+        "ckpt_ft_msrvttqa.pth",
+    ),
+)
+BERT_PATH = os.getenv(
+    "JUSTASK_BERT_PATH",
+    os.path.join(PROJ_ROOT, "checkpoints", "distilbert-base-uncased"),
+)
 
 # 参数
 MAX_FEATS = 20

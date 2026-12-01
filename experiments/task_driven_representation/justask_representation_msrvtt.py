@@ -37,18 +37,35 @@ except ImportError:
 
 # --- 输入路径 ---
 # [关键] 原始干净特征文件路径
-CLEAN_FEATS_PATH = "/data0/data/msrvtt/MSRVTT-QA/s3d.pth"
+CLEAN_FEATS_PATH = os.getenv(
+    "MSRVTT_S3D_FEATURES",
+    os.path.join(PROJ_ROOT, "data", "msrvtt", "MSRVTT-QA", "s3d.pth"),
+)
 # QA 标注文件
 ANS_CSV = os.path.join(JUSTASK_ROOT, "MSRVTT-QA/test.csv")
 VOCAB_PATH = os.path.join(JUSTASK_ROOT, "MSRVTT-QA/vocab.json")
 
 # 模型权重
-PRETRAIN_PATH = "/data0/pretrained/justask_checkpoints/ckpt_ft_msrvttqa.pth"
-BERT_PATH = "/data0/pretrained/distilbert-base-uncased"
+PRETRAIN_PATH = os.getenv(
+    "JUSTASK_MSRVTT_CHECKPOINT",
+    os.path.join(
+        PROJ_ROOT,
+        "checkpoints",
+        "JustAsk",
+        "ckpt_ft_msrvttqa.pth",
+    ),
+)
+BERT_PATH = os.getenv(
+    "JUSTASK_BERT_PATH",
+    os.path.join(PROJ_ROOT, "checkpoints", "distilbert-base-uncased"),
+)
 
 # --- 输出路径 ---
-RESULTS_BASE_DIR = "/data2/codefile/fjh/data/"
-OUT_DIR = os.path.join(RESULTS_BASE_DIR, "feats_justask_10")
+RESULTS_BASE_DIR = os.getenv(
+    "JUSTASK_RESULTS_DIR",
+    os.path.join(PROJ_ROOT, "outputs", "justask_representation_msrvtt"),
+)
+OUT_DIR = RESULTS_BASE_DIR
 # 对抗特征保存目录
 FEATS_SAVE_DIR = os.path.join(OUT_DIR, "adv_features_npy")
 
