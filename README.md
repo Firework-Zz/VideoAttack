@@ -1,8 +1,6 @@
-# VideoAttack
+# Hierarchical Safety Failures in Video Reasoning: A Task-Driven Representation Method
 
-Official code release for:
-
-> Hierarchical Safety Failures in Video Reasoning: A Task-Driven Representation Method
+Official code release for **VideoAttack**.
 
 This repository contains the task-driven pixel-space attack, the task-agnostic
 feature-disruption baseline, the representation-space diagnostic attack, and
