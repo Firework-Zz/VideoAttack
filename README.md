@@ -42,8 +42,14 @@ the attack scripts.
 
 ## Installation
 
-The base model experiments use the dependencies listed in `requirements.txt`.
-Qwen3-VL has newer dependencies and can be installed separately:
+Install the dependencies for the MA-LMM, JustAsk, and FrozenBiLM experiments:
+
+```bash
+pip install -r requirements.txt
+```
+
+Qwen3-VL uses newer dependencies. We recommend installing them in a separate
+environment to avoid version conflicts:
 
 ```bash
 pip install -r experiments/qwen3vl/requirements.txt
