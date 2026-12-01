@@ -12,9 +12,14 @@ revision.
 
 ## Repository layout
 
+- `implementations/`: map from paper components to their exact entry points.
+- `contributor_code/`: baseline and transfer implementations supplied by the
+  collaborating authors, separated by method and documented provenance.
 - `main_pixel_malmm.py`: original MA-LMM pixel-space attack.
-- `main_pixel_malmm_keyframe.py`: keyframe-aware pixel attack for MSRVTT-QA.
-- `main_pixel_malmm_keyframe_msvd.py`: keyframe-aware pixel attack for MSVD-QA.
+- `main_pixel_malmm_keyframe.py`: task-driven keyframe-aware pixel attack for
+  MSRVTT-QA.
+- `main_pixel_malmm_keyframe_msvd.py`: task-driven keyframe-aware pixel attack
+  for MSVD-QA.
 - `main_feature_*.py`: representation-space attack utilities.
 - `main_feature_justask*.py`: JustAsk evaluation and feature-space attacks.
 - `modern_qwen/`: Qwen3-VL attack, evaluation, and matched-control code.
@@ -23,6 +28,12 @@ revision.
 
 Datasets, model weights, generated features, logs, and evaluation outputs are
 not included.
+
+The task-agnostic PGD baseline uses Momentum, while the task-driven
+keyframe-aware pixel attack uses direct sign-PGD. See
+[`implementations/README.md`](implementations/README.md) and
+[`contributor_code/README.md`](contributor_code/README.md) before modifying or
+combining the attack scripts.
 
 ## Installation
 
