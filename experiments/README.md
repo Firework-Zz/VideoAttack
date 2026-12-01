@@ -19,6 +19,3 @@ The task-agnostic and task-driven pixel attacks do not use the same update
 rule. The task-agnostic baseline keeps a Momentum buffer, whereas the
 task-driven keyframe-aware implementation directly updates each cluster
 perturbation with the sign of its current gradient.
-
-See `CONTRIBUTOR_CODE.md` for code provenance and the original filenames from
-the contributing authors.

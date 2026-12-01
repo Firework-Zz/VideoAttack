@@ -1,9 +1,9 @@
 # Momentum-based transfer attack
 
-`justask_transfer_momentum.py` is the Momentum-based ensemble transfer attack
-supplied by the collaborating authors. It optimizes a cross-entropy objective
-over an ensemble of JustAsk models and then applies the generated feature-space
-perturbation to other models.
+`justask_transfer_momentum.py` implements the Momentum-based ensemble transfer
+attack. It optimizes a cross-entropy objective over an ensemble of JustAsk
+models and then applies the generated feature-space perturbation to other
+models.
 
 This is a transfer-attack implementation and is distinct from the
 task-agnostic feature-disruption baseline in `experiments/task_agnostic/`.

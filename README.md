@@ -30,9 +30,8 @@ not included.
 
 The task-agnostic PGD baseline uses Momentum, while the task-driven
 keyframe-aware pixel attack uses direct sign-PGD. See
-[`experiments/README.md`](experiments/README.md) and
-[`experiments/CONTRIBUTOR_CODE.md`](experiments/CONTRIBUTOR_CODE.md) before
-modifying or combining the attack scripts.
+[`experiments/README.md`](experiments/README.md) before modifying or combining
+the attack scripts.
 
 ## Installation
 
