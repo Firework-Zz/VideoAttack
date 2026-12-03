@@ -22,8 +22,8 @@ from lavis.models import load_model_and_preprocess
 
 # ==================== 1. 全局配置参数 ====================
 # 【攻击参数】
-FEAT_EPS = 8 / 255
-FEAT_ALPHA = 0.01
+FEAT_EPS = 0.5
+FEAT_ALPHA = 0.1
 FEAT_STEPS = 10       
 QA_BATCH_SIZE = 16     
 QMAX_WORDS = 32
@@ -106,9 +106,7 @@ def run_attack_on_raw_feats(model, tokenizer, raw_feats_1408, qa_list, device):
             inputs_llm_clean = model.llm_proj(query_output_clean.last_hidden_state)
             inputs_llm_clean = inputs_llm_clean.detach()
 
-    # 2. 初始化 PGD
-    # 建议放大一点 EPS，ViT 特征的方差通常比较大
-    # 如果效果还不好，尝试把 FEAT_EPS 增大到 0.5 甚至 1.0 测试一下敏感度
+    # 2. 初始化 PGD using the perturbation budget reported in Table II.
     delta = torch.zeros_like(video_orig, requires_grad=True, dtype=torch.float32)
     delta.data.uniform_(-FEAT_EPS, FEAT_EPS)
     
